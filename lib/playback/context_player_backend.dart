@@ -295,7 +295,7 @@ class ContextPlayerBackend {
   }
   Future<void> _previous(SkipPrevRequest request) async {
     if (request.allowSeeking && (_state?.restrictions.disallowSeekingReasons.isEmpty ?? false) &&
-        (_state?.positionAsOfTimestamp.value.toInt() ?? 0) > 3000) {
+        _livePosition() > 3000) {
       if (_deferredPosition != null) { _seekDeferred(0); return; }
       await engine.command('seek', {'position_ms': 0});
       return;
@@ -313,11 +313,20 @@ class ContextPlayerBackend {
       throw const PlaybackEngineException('playback_changed', 'The playing item changed before seeking.');
     }
     var position = request.position.toInt();
-    if (request.relative == SeekToRequest_Relative.CURRENT) position += _state?.positionAsOfTimestamp.value.toInt() ?? 0;
+    if (request.relative == SeekToRequest_Relative.CURRENT) position += _livePosition();
     position = max(0, position);
     if (_state?.hasDuration() == true) position = min(position, _state!.duration.value.toInt());
     if (_deferredPosition != null) { _seekDeferred(position); return; }
     await engine.command('seek', {'position_ms': position});
+  }
+  /// Position now: a playing frame advances at normal speed (the only speed
+  /// this engine supports) from its timestamp; paused/buffering frames do not.
+  int _livePosition() {
+    final state = _state;
+    if (state == null) return 0;
+    final position = state.positionAsOfTimestamp.value.toInt();
+    if (!state.isPlaying || state.isPaused || state.isBuffering || state.timestamp == 0) return position;
+    return position + max(0, DateTime.now().millisecondsSinceEpoch - state.timestamp.toInt());
   }
   void _seekDeferred(int position) {
     _deferredPosition = position;

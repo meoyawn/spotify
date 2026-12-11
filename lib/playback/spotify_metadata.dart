@@ -21,7 +21,7 @@ final class SpotifyMetadataMatch {
 
 final class SpotifyEntityMetadata {
   SpotifyEntityMetadata._({required this.uri, required this.extensionKind,
-    required List<SpotifyMetadataMatch> matches, this.track, this.episode,
+    required List<SpotifyMetadataMatch> matches, this.track, this.episode, this.show,
     this.problem, this.decodeError}) : matches = List.unmodifiable(matches);
 
   final String uri;
@@ -29,6 +29,7 @@ final class SpotifyEntityMetadata {
   final List<SpotifyMetadataMatch> matches;
   final Track? track;
   final Episode? episode;
+  final Show? show;
   final SpotifyMetadataProblem? problem;
   final Object? decodeError;
 
@@ -59,6 +60,18 @@ final class SpotifyMetadataBatch {
     final snapshot = response.deepCopy()..freeze();
     return SpotifyMetadataBatch._(snapshot, [for (final uri in uris)
       SpotifyMetadataRepository._project(uri, ExtensionKind.TRACK_V4, snapshot)]);
+  }
+
+  factory SpotifyMetadataBatch.forShows(Iterable<String> uris, BatchedExtensionResponse response) {
+    final snapshot = response.deepCopy()..freeze();
+    return SpotifyMetadataBatch._(snapshot, [for (final uri in uris)
+      SpotifyMetadataRepository._project(uri, ExtensionKind.SHOW_V4, snapshot)]);
+  }
+
+  factory SpotifyMetadataBatch.forEpisodes(Iterable<String> uris, BatchedExtensionResponse response) {
+    final snapshot = response.deepCopy()..freeze();
+    return SpotifyMetadataBatch._(snapshot, [for (final uri in uris)
+      SpotifyMetadataRepository._project(uri, ExtensionKind.EPISODE_V4, snapshot)]);
   }
 
   SpotifyEntityMetadata forUri(String uri) => entities.singleWhere((entity) => entity.uri == uri);
@@ -114,7 +127,8 @@ class SpotifyMetadataRepository {
         problem: SpotifyMetadataProblem.missingPayload);
     }
     final payload = entity.extensionData;
-    final name = kind == ExtensionKind.TRACK_V4 ? 'spotify.metadata.Track' : 'spotify.metadata.Episode';
+    final name = switch (kind) { ExtensionKind.TRACK_V4 => 'spotify.metadata.Track',
+      ExtensionKind.SHOW_V4 => 'spotify.metadata.Show', _ => 'spotify.metadata.Episode' };
     if (payload.typeUrl.isNotEmpty && payload.typeUrl.split('/').last != name) {
       return SpotifyEntityMetadata._(uri: uri, extensionKind: kind, matches: matches,
         problem: SpotifyMetadataProblem.wrongPayloadType);
@@ -123,6 +137,10 @@ class SpotifyMetadataRepository {
       if (kind == ExtensionKind.TRACK_V4) {
         final track = Track.fromBuffer(payload.value)..check();
         return SpotifyEntityMetadata._(uri: uri, extensionKind: kind, matches: matches, track: track..freeze());
+      }
+      if (kind == ExtensionKind.SHOW_V4) {
+        final show = Show.fromBuffer(payload.value)..check();
+        return SpotifyEntityMetadata._(uri: uri, extensionKind: kind, matches: matches, show: show..freeze());
       }
       final episode = Episode.fromBuffer(payload.value)..check();
       return SpotifyEntityMetadata._(uri: uri, extensionKind: kind, matches: matches, episode: episode..freeze());

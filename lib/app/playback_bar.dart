@@ -6,6 +6,7 @@ import 'package:flutter/gestures.dart' show GestureBinding, TapGestureRecognizer
 import 'package:flutter/services.dart' show HardwareKeyboard, KeyEvent, KeyUpEvent, LogicalKeyboardKey;
 
 import '../entities/models.dart';
+import 'podcast_skip_icons.dart';
 import '../playback/controller.dart';
 import '../playback/models.dart';
 import '../playback/requests.dart';
@@ -146,8 +147,18 @@ class _PlayerContents extends StatelessWidget {
     final repeat = current?.repeat ?? PlaybackRepeat.none;
     final nextRepeat = _nextRepeat(repeat, current?.restrictions.canToggleRepeatContext ?? false,
       current?.restrictions.canToggleRepeatTrack ?? false);
+    // Original npb podcastControls: episodes, chapters and podcast ads swap
+    // shuffle/repeat for 15-second seek buttons gated by canSeek. Speed and
+    // sleep timer are omitted: this engine supports only normal speed.
+    final podcast = const {'episode', 'chapter', 'podcast-chapter'}.contains(metadata?.type);
+    final canSeek = hasState && current.restrictions.canSeek;
+    Widget skip(int milliseconds) => _PlayerControl(
+      tooltip: milliseconds < 0 ? 'Skip back 15 seconds' : 'Skip forward 15 seconds',
+      onPressed: canSeek ? () => _command(context, () => player.seekBy(milliseconds)) : null,
+      icon: SvgPathIcon(milliseconds < 0 ? podcastSkipBack15 : podcastSkipForward15, size: 16));
     final play = Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-      if (constraints.maxWidth >= 480) ...[
+      if (podcast) ...[skip(-15000), const SizedBox(width: 8)]
+      else if (constraints.maxWidth >= 480) ...[
         _ModeButton(tooltip: current?.shuffle == true ? 'Disable shuffle' : 'Enable shuffle',
           icon: SpotifyShellIcons.shuffle, active: current?.shuffle == true,
           onPressed: hasState && current.restrictions.canToggleShuffle
@@ -181,7 +192,8 @@ class _PlayerContents extends StatelessWidget {
             ? () => _command(context, player.skipNext) : null,
         icon: const Icon(SpotifyShellIcons.next, size: 16),
       ),
-      if (constraints.maxWidth >= 480) ...[
+      if (podcast) ...[const SizedBox(width: 8), skip(15000)]
+      else if (constraints.maxWidth >= 480) ...[
         const SizedBox(width: 8),
         _ModeButton(tooltip: switch (nextRepeat) {
           PlaybackRepeat.none => 'Disable repeat', PlaybackRepeat.context => 'Enable repeat',
@@ -213,13 +225,23 @@ class _PlayerContents extends StatelessWidget {
               const SizedBox(width: 16)],
             Flexible(child: Column(mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.start, children: [
+                // Original npb Title: tracks open their album (content hierarchy
+                // parent); episodes and other items open their own page.
                 _PlayerTextLink(text: metadata?.name ?? '',
-                  link: metadata?.metadata['is_local'] == 'true' ? null : EntityLink.fromJson({
+                  link: metadata?.metadata['is_local'] == 'true' ? null : metadata?.type == 'episode'
+                    ? EntityLink.fromJson({'uri': metadata!.uri, 'name': metadata.name}, type: 'episode')
+                    : EntityLink.fromJson({
                     'uri': metadata?.metadata['album_uri'], 'name': metadata?.metadata['album_title'],
                   }, type: 'album'), onNavigate: onNavigate),
                 if (metadata?.metadata['artist_name']?.isNotEmpty == true) ...[
                   const SizedBox(height: 2), _PlayerArtistLinks(item: metadata!,
-                    onNavigate: metadata.metadata['is_local'] == 'true' ? null : onNavigate)],
+                    onNavigate: metadata.metadata['is_local'] == 'true' ? null : onNavigate)]
+                // Episodes carry their show in album_uri/album_title, not artists.
+                else if (metadata?.type == 'episode' && metadata?.metadata['album_title']?.isNotEmpty == true) ...[
+                  const SizedBox(height: 2), _PlayerTextLink(text: metadata!.metadata['album_title']!,
+                    style: const TextStyle(fontSize: 12, height: 1.2, color: Color(0xffb3b3b3)),
+                    link: EntityLink.fromJson({'uri': metadata.metadata['album_uri'],
+                      'name': metadata.metadata['album_title']}, type: 'show'), onNavigate: onNavigate)],
               ])),
             if (saveButton != null) ...[const SizedBox(width: 8), saveButton],
           ]),
@@ -323,9 +345,10 @@ class _PlayerControlState extends State<_PlayerControl> {
 }
 
 class _PlayerTextLink extends StatefulWidget {
-  const _PlayerTextLink({required this.text, this.link, this.onNavigate});
+  const _PlayerTextLink({required this.text, this.link, this.onNavigate, this.style});
   final String text;
   final EntityLink? link;
+  final TextStyle? style;
   final ValueChanged<EntityLink>? onNavigate;
 
   @override
@@ -342,13 +365,19 @@ class _PlayerTextLinkState extends State<_PlayerTextLink> {
     void navigate() { if (enabled) widget.onNavigate!(link); }
     return Semantics(link: enabled, child: FocusableActionDetector(enabled: enabled,
       mouseCursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
-      onShowHoverHighlight: (value) => setState(() => _hovered = value),
       onShowFocusHighlight: (value) => setState(() => _focused = value),
       actions: {ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) { navigate(); return null; })},
-      child: GestureDetector(onTap: enabled ? navigate : null, child: Text(widget.text,
+      // CSS :hover follows the pointer alone; Flutter's hover highlight is
+      // suppressed whenever the focus highlight mode is touch.
+      child: MouseRegion(onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(onTap: enabled ? navigate : null, child: Text(widget.text,
         maxLines: 1, overflow: TextOverflow.ellipsis,
-        style: TextStyle(fontSize: 14, color: Colors.white,
-          decoration: enabled && (_hovered || _focused) ? TextDecoration.underline : null)))));
+        // Original npb links (computed on 1.3.9.2055): the title stays white
+        // and the subdued byline turns white; both underline on hover/focus.
+        style: (widget.style ?? const TextStyle(fontSize: 14, color: Colors.white)).copyWith(
+          color: enabled && (_hovered || _focused) ? Colors.white : null,
+          decoration: enabled && (_hovered || _focused) ? TextDecoration.underline : null))))));
   }
 }
 
@@ -410,15 +439,17 @@ class _PlaybackProgress extends StatelessWidget {
     builder: (context, snapshot) {
       final state = snapshot.data?.isAdvertising == true ? null : snapshot.data;
       final position = state?.positionAsOfTimestamp, duration = state?.durationMs;
+      // h:mm:ss labels for items of an hour or more need a wider column.
+      final labelWidth = (duration ?? 0) >= 3600000 ? 48.0 : 38.0;
       return Row(children: [
-        SizedBox(width: 38, child: Text(position == null ? '' : _time(position),
+        SizedBox(width: labelWidth, child: Text(position == null ? '' : _time(position),
           textAlign: TextAlign.end, style: const TextStyle(fontSize: 12, color: Color(0xffb3b3b3)))),
         const SizedBox(width: 8),
         Expanded(child: _PlaybackSeekControl(key: ValueKey(state?.playbackId ?? state?.item?.uri),
           position: position ?? 0, duration: duration ?? 0,
           keyboardStep: state?.item?.type == 'track' ? 5000 : 15000, onSeek: onSeek)),
         const SizedBox(width: 8),
-        SizedBox(width: 38, child: Text(duration == null ? '' : _time(duration),
+        SizedBox(width: labelWidth, child: Text(duration == null ? '' : _time(duration),
           style: const TextStyle(fontSize: 12, color: Color(0xffb3b3b3)))),
       ]);
     });
@@ -615,5 +646,9 @@ class _PlaybackSeekControlState extends State<_PlaybackSeekControl> {
 
 String _time(int milliseconds) {
   final seconds = milliseconds < 0 ? 0 : milliseconds ~/ 1000;
-  return '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
+  final hours = seconds ~/ 3600;
+  final clock = (seconds % 60).toString().padLeft(2, '0');
+  return hours > 0
+    ? '$hours:${(seconds ~/ 60 % 60).toString().padLeft(2, '0')}:$clock'
+    : '${seconds ~/ 60}:$clock';
 }

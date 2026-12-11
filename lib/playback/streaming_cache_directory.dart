@@ -64,26 +64,49 @@ Future<void> _reconcileStreamingDirectory(StreamingCacheDirectory owner) async {
     // loop. Original presence/ownership decisions are recorded separately.
     await CancellableFuture.delayed<void>(const Duration(seconds: 10), token);
     token.throwIfCancelled();
-    await for (final entity in owner.root.list(followLinks: false)) {
-      token.throwIfCancelled();
-      if (entity is! Directory || entity.path == owner.directory.path) continue;
-      final name = entity.uri.pathSegments.where((part) => part.isNotEmpty).last;
-      if (name.startsWith('spotify-stream-session-') || name.startsWith('spotify-audio-') ||
-          name.startsWith('spotify-pcm-stream-') || name.startsWith('spotify-pcm-')) {
-        await _removeStreamingOrphan(owner, entity);
-      } else if (name == 'buffers') {
-        // Legacy encrypted pools used this parent. Preserve unrelated names.
-        await for (final child in entity.list(followLinks: false)) {
-          token.throwIfCancelled();
-          if (child is Directory && child.uri.pathSegments.where((part) => part.isNotEmpty)
-              .last.startsWith('media-session-')) {
-            await _removeStreamingOrphan(owner, child);
-          }
+    await _reconcileRoot(owner, owner.root);
+    await _reconcileLegacyParent(owner);
+  } catch (_) {
+    if (!token.isCancelled) owner.cleanupFailures++;
+  }
+}
+
+/// Roots were once shared by every build mode at the parent of today's
+/// per-mode roots. Reclaim that parent's abandoned sessions only while no
+/// process (an older build) holds its owner lock; never wait for it.
+Future<void> _reconcileLegacyParent(StreamingCacheDirectory owner) async {
+  final parent = owner.root.parent;
+  final file = File('${parent.path}/.streaming-owner.lock');
+  if (!await file.exists()) return;
+  final lock = await file.open(mode: FileMode.append);
+  try {
+    try { await lock.lock(FileLock.exclusive); }
+    on FileSystemException { return; }
+    await _reconcileRoot(owner, parent);
+  } finally {
+    await lock.close();
+  }
+}
+
+Future<void> _reconcileRoot(StreamingCacheDirectory owner, Directory root) async {
+  final token = owner.cancellation;
+  await for (final entity in root.list(followLinks: false)) {
+    token.throwIfCancelled();
+    if (entity is! Directory || entity.path == owner.directory.path) continue;
+    final name = entity.uri.pathSegments.where((part) => part.isNotEmpty).last;
+    if (name.startsWith('spotify-stream-session-') || name.startsWith('spotify-audio-') ||
+        name.startsWith('spotify-pcm-stream-') || name.startsWith('spotify-pcm-')) {
+      await _removeStreamingOrphan(owner, entity);
+    } else if (name == 'buffers') {
+      // Legacy encrypted pools used this parent. Preserve unrelated names.
+      await for (final child in entity.list(followLinks: false)) {
+        token.throwIfCancelled();
+        if (child is Directory && child.uri.pathSegments.where((part) => part.isNotEmpty)
+            .last.startsWith('media-session-')) {
+          await _removeStreamingOrphan(owner, child);
         }
       }
     }
-  } catch (_) {
-    if (!token.isCancelled) owner.cleanupFailures++;
   }
 }
 

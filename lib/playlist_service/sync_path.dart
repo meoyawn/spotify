@@ -24,7 +24,9 @@ String _encode(String text) => Uri.encodeQueryComponent(text).replaceAll('+', '%
 /// owner; this does not parse arbitrary links, build headers/body or select a host.
 PlaylistSyncRoute playlistSyncRoute(String canonicalUri, {PlaylistSyncMode mode = PlaylistSyncMode.read}) {
   final artistPopular = RegExp(r'^spotify:list:popular-release-segments-main-roles:artist_[0-9A-Za-z]{22}$').hasMatch(canonicalUri);
-  if (!(artistPopular && mode == PlaylistSyncMode.read) &&
+  // 1.3.9.2055 show page: GET playlist/v2/show/<id> (show-netlog capture).
+  final show = RegExp(r'^spotify:show:[0-9A-Za-z]{22}$').hasMatch(canonicalUri);
+  if (!((artistPopular || show) && mode == PlaylistSyncMode.read) &&
       !RegExp(r'^spotify:(playlist:[^:?#]+|user:[^:?#]+:playlist:[^:?#]+)$').hasMatch(canonicalUri)) {
     throw UnsupportedError('Only plain canonical playlist synchronization paths are supported.');
   }

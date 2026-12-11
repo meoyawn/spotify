@@ -184,7 +184,7 @@ class DesktopRoute {
     if (path.length == 2 && path.first == 'collection' && path[1] == 'tracks') return likedSongsUri;
     if (path.length >= 3 && const {'artist', 'track'}.contains(path.first)) return 'spotify:app:${path.join(':')}';
     if (path.length != 2) return null;
-    if (const {'track', 'artist', 'album', 'playlist'}.contains(path.first)) {
+    if (const {'track', 'artist', 'album', 'playlist', 'show', 'episode'}.contains(path.first)) {
       return 'spotify:${path.first}:${path[1]}';
     }
     if (path.first == 'user' && RegExp(r'^[^:]*:playlist:[^:]+$').hasMatch(path[1])) {

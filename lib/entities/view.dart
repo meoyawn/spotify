@@ -25,6 +25,7 @@ import 'playlist_dates.dart';
 import 'repository.dart';
 
 part 'song_view.dart';
+part 'show_view.dart';
 
 typedef EntityArtworkBuilder = Widget Function(BuildContext context, EntityDetails entity);
 typedef EntityRowArtworkBuilder = Widget Function(BuildContext context, EntityRow row);
@@ -128,7 +129,7 @@ class _EntityViewState extends State<EntityView> {
   void _loadMoreAfterLayout() {
     final controller = widget.controller;
     final state = controller.state;
-    if (_loadMoreScheduled || _filter.isNotEmpty || state.details?.type != 'playlist' ||
+    if (_loadMoreScheduled || _filter.isNotEmpty || !const {'playlist', 'show'}.contains(state.details?.type) ||
         state.phase != EntityPhase.ready || !state.hasMore || state.isLoadingMore || state.error != null) { return; }
     _loadMoreScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -226,6 +227,8 @@ class _EntityViewState extends State<EntityView> {
       }
       if (!entity.isAccessible) return _status('This content is unavailable.');
       if (entity.data['songPage'] == true) return _songPage(context, entity, state);
+      if (entity.type == 'show') return _showPage(context, entity, state);
+      if (entity.type == 'episode') return _episodePage(context, entity, state);
       if (entity.type == 'artist-section') return _artistSectionPage(entity, state);
       _loadMoreAfterLayout();
       final visible = [for (final (index, row) in state.rows.indexed)

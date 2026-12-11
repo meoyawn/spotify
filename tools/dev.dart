@@ -34,7 +34,10 @@ Future<int> dev(List<String> arguments) async {
     }
 
     final apps = processes('comm')
-        .where((row) => row.$2.split('/').last == 'spotify_flutter')
+        // Builds from this checkout only: an installed release has its own
+        // streaming root and may keep running beside a debug session.
+        .where((row) => row.$2.split('/').last == 'spotify_flutter' &&
+            row.$2.startsWith('$cwd/build/'))
         .map((row) => row.$1)
         .toList();
     if (apps.isNotEmpty) {

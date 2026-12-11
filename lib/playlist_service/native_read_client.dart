@@ -18,7 +18,16 @@ class NativePlaylistReadPolicy {
   final PlaylistSyncCaller caller;
   final bool prioritized, acceptListItems, dsaMode, listPlayerEnabled, applyAutoLens;
 
-  void _checkCaptured({required bool artistPopular}) {
+  void _checkCaptured({required bool artistPopular, bool show = false}) {
+    // The captured show list read carries caller SHOW_COSMOS_SHOW_REQUEST
+    // (sync reason CB8=) and no prioritized flag.
+    if (show) {
+      if (caller != PlaylistSyncCaller.SHOW_COSMOS_SHOW_REQUEST || prioritized || !acceptListItems ||
+          dsaMode || !listPlayerEnabled || !applyAutoLens) {
+        throw UnsupportedError('Fresh show list reader requires the captured caller/configuration policy');
+      }
+      return;
+    }
     if ((artistPopular ? caller != PlaylistSyncCaller.SYNC_POLICY :
         !const [PlaylistSyncCaller.ESPERANTO, PlaylistSyncCaller.RECENTLY_PLAYED].contains(caller)) ||
         !prioritized || !acceptListItems || dsaMode || !listPlayerEnabled || !applyAutoLens) {
@@ -69,8 +78,9 @@ class NativePlaylistReadClient {
   Future<PlaylistSyncReply> readReply(String canonicalUri, {CancellationToken? cancellationToken}) async {
     cancellationToken?.throwIfCancelled();
     final artistPopular = RegExp(r'^spotify:list:popular-release-segments-main-roles:artist_[0-9A-Za-z]{22}$').hasMatch(canonicalUri);
-    policy._checkCaptured(artistPopular: artistPopular);
-    if (!artistPopular && !RegExp(r'^spotify:playlist:[0-9A-Za-z]{22}$').hasMatch(canonicalUri)) {
+    final show = RegExp(r'^spotify:show:[0-9A-Za-z]{22}$').hasMatch(canonicalUri);
+    policy._checkCaptured(artistPopular: artistPopular, show: show);
+    if (!artistPopular && !show && !RegExp(r'^spotify:playlist:[0-9A-Za-z]{22}$').hasMatch(canonicalUri)) {
       throw UnsupportedError('Fresh playlist reader requires an ordinary canonical playlist URI');
     }
     for (final value in [headers.locale, headers.timeZone, headers.userAgent]) {

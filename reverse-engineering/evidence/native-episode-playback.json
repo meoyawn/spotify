@@ -1,0 +1,109 @@
+{
+  "sourceExecutable": "/Applications/Spotify.app/Contents/MacOS/Spotify",
+  "sourceExecutableSha256": "5d60fba777e022f157889d92493b1be5cbea657df967d67b48ead29050520e2f",
+  "sourceVersion": "1.3.9.2055",
+  "captures": [
+    {
+      "path": ".local/video-podcast/original-episode-netlog.json",
+      "sha256": "293eaaee851183e7e5d8fbc924539f241c408639253595a944dbb8f8d2bdef70",
+      "provenance": "Owned original launched with --disable-quic, --remote-debugging-port and --log-net-log --net-log-capture-mode=Everything; Free account. Supervisor opened show spotify:show:2vGkCVBB5r9jbcKPRmvYmC through the original Search UI, transferred playback to This computer, pressed Play on video episode spotify:episode:5vjbJZQHh7ShWHTvIP1OoH for about 25 seconds, paused and quit gracefully."
+    },
+    {
+      "path": ".local/video-podcast/original-netlog.json",
+      "sha256": "c840a365fd409d59bd1ddc231540fd03a8cda06214462ace191a113f4d718cde",
+      "provenance": "Same launch flags; ordinary browsing with Canvas loops. Used only for the renderer video-manifest/segment contract noted under notAdopted."
+    },
+    {
+      "path": ".local/video-podcast/show-netlog.json",
+      "sha256": "9c524c3e404ab6c7bcc0acbc092ede5c5738e31ab5f32f0f1bdabcbee554ef26",
+      "provenance": "Same launch flags; Free account. Opened the never-visited show spotify:show:2MAi0BvDc6GTFvKFPXnkCL from the original Search UI (cold show metadata) and quit gracefully. Used for the show page contract."
+    },
+    {
+      "path": ".local/video-podcast/episode-page-netlog.json",
+      "sha256": "641d650850b6748cf9e6a9d02e14bb2ae29e5ac6b3930845eb9c553b712aba3e",
+      "provenance": "Owned original 1.3.9.2055, --remote-debugging-port, --log-net-log Everything, --disable-quic; Free account, Connect-attached to the Flutter debug app playing spotify:episode:3Pk2T3u5c1P5NhVdyOPXNT. Clicked the now-playing-bar title (data-testid context-item-link) and quit gracefully."
+    }
+  ],
+  "observations": [
+    {
+      "name": "Episode metadata loader",
+      "sourceId": 2387,
+      "request": "POST https://gew4-spclient.spotify.com/extended-metadata/v0/extended-metadata, h2, content-length 178, uncompressed (body recovered from H2 DATA in SSL_SOCKET_BYTES_SENT: header country FI, catalogue free, 16-octet task_id; EPISODE_V4 per entity; 54-byte etag only on the 304 entity), client-feature-id: track_metadata_loader, accept/content-type application/protobuf, priority u=4, i",
+      "response": "EPISODE_V4 for spotify:episode:3Pk2T3u5c1P5NhVdyOPXNT (304) and spotify:episode:5vjbJZQHh7ShWHTvIP1OoH (200, cache_ttl 600 s)",
+      "decodedEpisode": "Episode.audio wire formats [8 (AAC_24), 10, 12, 0 (OGG_VORBIS_96)]; Episode.video and video_preview are empty for this Free session. Formats 10 and 12 are absent from the generated enum and arrive in Dart as unknown field 2 with a default OGG_VORBIS_96 getter."
+    },
+    {
+      "name": "Playback after Play",
+      "sources": [
+        2541,
+        2547,
+        2550,
+        2556,
+        2563,
+        2579
+      ],
+      "sequence": "list_player metadata revalidation (no EPISODE_V4 body), PlayPlay POST /playplay/v1/key/d1c279bb…, GET /storage-resolve/v2/files/audio/interactive/0/d1c279bb…, GET audio4-fa.scdn.co/audio/d1c279bb…",
+      "selectedFile": "The Episode.audio entry whose wire format is 0 (OGG_VORBIS_96), not either unknown-format entry.",
+      "absent": "No AUDIO_FILES (kind 5) query, no /manifests/ request and no video segment request for this episode. The renderer showed cover art and no video element or video/audio switch."
+    },
+    {
+      "name": "PlayPlay body",
+      "method": "SSL_SOCKET_BYTES_SENT plaintext search for the field1=5/field2 length16 prefix; standard netlog decoding only.",
+      "result": "All four uploads in the capture, including the episode upload at netlog time 3832111041, carry field4=1 and field5=1: the episode uses the unchanged ordinary music license body."
+    },
+    {
+      "name": "show page load (cold)",
+      "requests": [
+        "GET {spclient}/playlist/v2/show/<id>: playlist-service sync headers with spotify-playlist-sync-reason CB8= (caller SHOW_COSMOS_SHOW_REQUEST=31, not prioritized), x-accept-list-items audio-track, audio-episode, video-episode, audiobook, spotify-apply-lenses auto, spotify-dsa-mode-enabled false, spotify-list-player-enabled true",
+        "POST extended-metadata client-feature-id show_cosmos: SHOW_V4 (+SHOW_ACCESS and presentation traits) for the show",
+        "POST extended-metadata client-feature-id track_metadata_loader: EPISODE_V4 for the listed episodes"
+      ],
+      "finding": "SHOW_V4 for spotify:show:2vGkCVBB5r9jbcKPRmvYmC carries name, publisher, description and cover but an empty Show.episode list; the ordered episode identities come from the show list read. The earlier 178-byte track_metadata_loader batch in original-episode-netlog was this show page listing its two episodes."
+    },
+    {
+      "name": "now-playing-bar links (xpui dwp-now-playing-bar.js, 6590.js, 4783.js module 19909/31835)",
+      "finding": "Title: tracks link to identityTrait.contentHierarchyParent (album); episodes and other items link to their own URI (/episode/<id>). Byline for ENTITY_TYPE_PODCAST_EPISODE is the contentHierarchyParent name linking to the show. Cover art button toggles the Now Playing view.",
+      "computedStyles": "Measured on the running original with CDP Input.dispatchMouseEvent: title 14px/400 white, hover underline (color unchanged); byline 12px/400 rgb(179,179,179), hover white + underline; both cursor pointer."
+    },
+    {
+      "name": "podcast seek controls (6590.js modules 39477/91695, dwp-now-playing-bar podcastControls)",
+      "finding": "Episodes, audiobook chapters and podcast ads replace shuffle/repeat with seekBackward(15e3)/seekForward(15e3) buttons (control-button-seek-back-15/-forward-15) enabled by restrictions.canSeek, plus speed and sleep-timer controls. Glyphs: 4723.js modules 41313/58389."
+    },
+    {
+      "name": "episode page (/episode/<id>, cached episode)",
+      "requests": [
+        "POST extended-metadata show_cosmos (87-byte body)",
+        "GET playlist-permission/v1/show/<id>/permission/members and /base",
+        "GET socialgraph is-following",
+        "GET playlist/v2/show/<id>/diff",
+        "POST podcast-ap4p/leavebehinds/ads (advertising; not adopted)",
+        "pathfinder getCommentsForEntity, fetchExtractedColors"
+      ],
+      "finding": "EpisodeV4 came from the original's metadata cache; layout is cover, Podcast Episode label, title, show link, date and progress, play/download/save/options, See all episodes, Comments."
+    }
+  ],
+  "implementation": {
+    "metadataPlan": "lib/playback/native_episode_metadata_request.dart NativeEpisodeMetadataPlan (EPISODE_V4 only, track_metadata_loader, uncompressed; two entities captured, up to 50 by this application bound) and NativeShowMetadataPlan (SHOW_V4 only, show_cosmos)",
+    "fileList": "nativeEpisodeAudioCandidates reads the wire format, including unknown enum numbers, before the existing Free format/rank policy",
+    "source": "lib/app/native_desktop_runtime.dart _resolveEpisodePlayback: EpisodeV4 file list and GID, then the existing music license, storage-resolve, CDN, cache and decoder path",
+    "showPage": "lib/entities/native_show_repository.dart + lib/entities/show_view.dart: SHOW_V4 header, NativePlaylistReadClient show list (SHOW_COSMOS_SHOW_REQUEST policy) for order, EPISODE_V4 per requested page of 20; rows play as a spotify:show context",
+    "episodePage": "lib/entities/native_show_repository.dart _openEpisode + lib/entities/show_view.dart _episodePage: one cached/shared EpisodeV4 read; no show_cosmos, permission, follow, comments or leavebehind requests",
+    "playerControls": "lib/app/playback_bar.dart: 15-second seek buttons for episode/chapter items, episode title -> episode page, show byline -> show, hover per measured original styles; lib/playback/context_player_backend.dart relative seek uses the live position"
+  },
+  "notAdopted": [
+    "The renderer video stack (manifests/v9/json/sources/{id}/options/supports_drm JSON seektables, video-cf.spotifycdn.com segments, optional Widevine) is observed for Canvas only. This Free session received no episode video manifest ID, so no video request or rendering is implemented or inferred.",
+    "PODCAST_AD_SEGMENTS, podcast-ap4p leavebehinds/ads and gabo events observed around playback are not sent."
+  ],
+  "limits": [
+    "One Free account, one region, one video and one audio-only episode. A session whose EpisodeV4 carries video files is not covered.",
+    "The Dart plan encodes the same fields for the same two entities in 122 bytes; the original 178 adds only the 56-byte etag field of its already-held entity. task_id values are random per batch; conditional etag reuse is not implemented.",
+    "Episode restriction/availability admission is left to the server (metadata status, license and storage-resolve); the Track restriction leaf is not applied to episodes.",
+    "The original show request adds SHOW_ACCESS and presentation traits; the Dart show read requests only SHOW_V4. Show follow, rating, sort/filter and the HTML description are not implemented.",
+    "Speed control, sleep timer, download, Your Episodes save, comments and show follow are not implemented."
+  ],
+  "verification": {
+    "date": "2026-12-11",
+    "build": "debug, Flutter 3.50.3",
+    "result": "Show page for spotify:show:2vGkCVBB5r9jbcKPRmvYmC listed both episodes newest first after one show-list GET, one SHOW_V4 and one EPISODE_V4 read. Play on video episode 5vjbJZQHh7ShWHTvIP1OoH started audio-only playback in context spotify:show:2vGkCVBB5r9jbcKPRmvYmC (position advancing) through playplay, storage-resolve interactive/0 and audio4-fa CDN; no manifest or segment request."
+  }
+}

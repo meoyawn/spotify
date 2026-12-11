@@ -35,9 +35,10 @@ class NowPlayingPanel extends StatelessWidget {
     final artists = (item.toJson()['artists'] as List? ?? []).whereType<Map>()
       .map((artist) => artist.cast<String, Object?>())
       .where((artist) => (artist['name'] as String? ?? '').isNotEmpty).toList();
-    final track = EntityLink.fromJson({'uri': item.uri, 'name': item.name}, type: 'track');
+    final track = EntityLink.fromJson({'uri': item.uri, 'name': item.name},
+      type: item.type == 'episode' ? 'episode' : 'track');
     final album = EntityLink.fromJson({'uri': item.metadata['album_uri'],
-      'name': item.metadata['album_title']}, type: 'album');
+      'name': item.metadata['album_title']}, type: item.type == 'episode' ? 'show' : 'album');
     final saveUri = item.metadata['original_uri'] ?? item.uri;
     final saveButton = RegExp(r'^spotify:track:[0-9A-Za-z]{22}$').hasMatch(saveUri)
       ? trackSaveButtonBuilder?.call(context, saveUri) : null;
@@ -64,6 +65,10 @@ class NowPlayingPanel extends StatelessWidget {
             : () => onNavigate!(EntityLink.fromJson(artist, type: 'artist')!),
             child: Text('${artist['name']}${index < artists.length - 1 ? ',' : ''}',
               style: const TextStyle(fontSize: 16, height: 1.5, color: Color(0xffb3b3b3)))))])],
+      if (artists.isEmpty && item.type == 'episode' && album != null) ...[const SizedBox(height: 4),
+        Align(alignment: Alignment.centerLeft, child: InkWell(onTap: onNavigate == null ? null : () => onNavigate!(album),
+          child: Text(album.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 16, height: 1.5, color: Color(0xffb3b3b3)))))],
     ])), if (saveButton != null) ...[const SizedBox(width: 12), saveButton]]);
     return Material(color: const Color(0xff121212), borderRadius: BorderRadius.circular(8),
       clipBehavior: Clip.antiAlias, child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -99,8 +104,8 @@ class NowPlayingPanel extends StatelessWidget {
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             const Text('Next in queue', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
             const SizedBox(height: 12),
-            InkWell(onTap: onNavigate == null || next.type != 'track' ? null
-                : () => onNavigate!(EntityLink(uri: next.uri, name: next.name, type: 'track')),
+            InkWell(onTap: onNavigate == null || !const {'track', 'episode'}.contains(next.type) ? null
+                : () => onNavigate!(EntityLink(uri: next.uri, name: next.name, type: next.type)),
               child: Row(children: [ClipRRect(borderRadius: BorderRadius.circular(4), child: SizedBox.square(dimension: 48,
                 child: artworkBuilder?.call(context, next) ?? const ColoredBox(color: Color(0xff282828)))),
                 const SizedBox(width: 12), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start,

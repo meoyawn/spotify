@@ -56,6 +56,7 @@ import '../playback/native_playback_id.dart';
 import '../playback/prepared_audio_cache.dart';
 import '../playback/session_audio_key_cache.dart';
 import '../playback/native_spotify_gid.dart';
+import '../playback/native_episode_metadata_request.dart';
 import '../playback/native_track_relinker.dart';
 import '../playback/spotify_ap.dart';
 import '../playback/spotify_ap_session.dart';
@@ -75,6 +76,7 @@ import '../protocol/generated/es_prefs.pb.dart' as prefs;
 import '../protocol/generated/connect.pb.dart' as connect;
 import '../protocol/generated/devices.pbenum.dart' as devices;
 import '../protocol/generated/extended_metadata.pb.dart' as metadata;
+import '../protocol/generated/metadata.pb.dart' show Episode;
 import '../protocol/generated/playlist_api.pb.dart' as playlist;
 import '../protocol/generated/playlist_sync_reason.pb.dart';
 import '../protocol/native_accounts_callback_server.dart';
@@ -116,6 +118,7 @@ import '../protocol/native_renderer_http3_transport.dart';
 import '../protocol/native_token_provider.dart';
 import '../protocol/pathfinder.dart';
 import '../entities/native_song_repository.dart';
+import '../entities/native_show_repository.dart';
 import '../protocol/platform_identity.dart';
 import '../protocol/prefs_store.dart';
 import '../protocol/request_builder.dart';
@@ -153,7 +156,11 @@ class NativeDesktopRuntime implements SpotifyAppRuntime {
     final context = NativeCefContext.fromLocale(selectedLocale: effective, appleLanguages: languages);
     // Validate the complete language field before the first possible sender.
     context.acceptLanguageHeader;
-    final cache = await openStreamingCacheDirectory(streamingDirectory, cancellationToken: cancellationToken);
+    // Build modes share the container's session, preferences and artwork but
+    // each owns a bounded streaming root and lock, as HTTP logs do: a debug
+    // run and an installed release must not deny each other playback.
+    final cache = await openStreamingCacheDirectory(Directory('${streamingDirectory.path}/$_buildMode'),
+      cancellationToken: cancellationToken);
     try {
       cancellationToken?.throwIfCancelled();
       final runtime = NativeDesktopRuntime._(deviceId: deviceId, preferences: preferences,
@@ -1205,6 +1212,30 @@ class NativeDesktopRuntime implements SpotifyAppRuntime {
       likedSongsRepository: NativeLikedSongsRepository(collection: _collection('collection'), username: username!,
         describeTracks: (uris, {cancellationToken}) {
           _check(epoch); return _describePlaylistTracks(uris, cancellationToken: cancellationToken); }),
+      showRepository: NativeShowEntityRepository(imageUrlTemplate: _imageUrlTemplate,
+        readEpisodeList: (uri, {cancellationToken}) async {
+          _check(epoch);
+          final list = await _readPlaylist(uri, caller: PlaylistSyncCaller.SHOW_COSMOS_SHOW_REQUEST,
+            cancellationToken: cancellationToken);
+          return [for (final item in list.contents.items)
+            if (RegExp(r'^spotify:episode:[0-9A-Za-z]{22}$').hasMatch(item.uri)) item.uri];
+        },
+        readShow: (uri, {cancellationToken}) async {
+          _check(epoch);
+          final entity = (await _fetchNativeTrackDescriptions([uri], cancellationToken: cancellationToken)).single;
+          final show = entity.show;
+          if (entity.problem != null || show == null ||
+              entity.providerErrorStatus != 200 || entity.entityStatusCode != 200) {
+            throw const EntityQueryError({'message': 'This podcast is unavailable.'});
+          }
+          return show;
+        }, readEpisodes: (uris, {cancellationToken}) async {
+          _check(epoch);
+          final entities = await _fetchNativeTrackDescriptions(uris, cancellationToken: cancellationToken);
+          return {for (final entity in entities)
+            if (entity.episode case final Episode episode when entity.problem == null &&
+                entity.providerErrorStatus == 200 && entity.entityStatusCode == 200) entity.uri: episode};
+        }),
       trackRepository: NativeSongEntityRepository(session.loader),
       artistRepository: NativeArtistEntityRepository(session.loader,
         readOverview: artistAboutRepository!.overview,
@@ -1324,19 +1355,34 @@ class NativeDesktopRuntime implements SpotifyAppRuntime {
     final epoch = _epoch;
     final policy = _apPolicy, ap = _ap;
     if (!ready || policy == null || ap == null) throw StateError('Sign in to Spotify');
-    final plan = NativePlaylistTrackMetadataPlan.forFreshTracks(uris: uris,
-      country: latin1.decode(policy.countryCode), catalogue: ap.productState['catalogue'] ?? '',
-      fetchAssociationsWithTrackV4Enabled: false);
+    final country = latin1.decode(policy.countryCode), catalogue = ap.productState['catalogue'] ?? '';
     final requests = SpotifyRequests(baseUrl: _nativeServerOrigin(),
       inheritedHeaders: _nativeApplicationHeaders, defaults: _defaults);
-    final response = await _sendNativeServer(plan.envelope(requests)
-      .withCancellation(token), epoch);
-    token.throwIfCancelled();
-    _check(epoch);
-    if (response.statusCode != 200) throw SpotifyMediaHttpException(response.statusCode);
-    final batch = SpotifyMetadataBatch.forTracks(uris,
-      metadata.BatchedExtensionResponse.fromBuffer(response.bodyBytes));
-    for (final entity in batch.entities) {
+    final episodes = uris.where((uri) => uri.startsWith('spotify:episode:')).toList(growable: false);
+    final shows = uris.where((uri) => uri.startsWith('spotify:show:')).toList(growable: false);
+    final tracks = uris.where((uri) => !uri.startsWith('spotify:episode:') && !uri.startsWith('spotify:show:'))
+      .toList(growable: false);
+    Future<metadata.BatchedExtensionResponse> read(RequestEnvelope envelope) async {
+      final response = await _sendNativeServer(envelope.withCancellation(token), epoch);
+      token.throwIfCancelled();
+      _check(epoch);
+      if (response.statusCode != 200) throw SpotifyMediaHttpException(response.statusCode);
+      return metadata.BatchedExtensionResponse.fromBuffer(response.bodyBytes);
+    }
+    final entities = <SpotifyEntityMetadata>[
+      if (tracks.isNotEmpty) ...SpotifyMetadataBatch.forTracks(tracks, await read(
+        NativePlaylistTrackMetadataPlan.forFreshTracks(uris: tracks, country: country, catalogue: catalogue,
+          fetchAssociationsWithTrackV4Enabled: false).envelope(requests))).entities,
+      for (final show in shows)
+        ...SpotifyMetadataBatch.forShows([show], await read(
+          NativeShowMetadataPlan.forShow(uri: show, country: country, catalogue: catalogue).envelope(requests))).entities,
+      // The original loader reads EpisodeV4 uncompressed (callers pass <= 50).
+      if (episodes.isNotEmpty)
+        ...SpotifyMetadataBatch.forEpisodes(episodes, await read(
+          NativeEpisodeMetadataPlan.forEpisodes(uris: episodes,
+            country: country, catalogue: catalogue).envelope(requests))).entities,
+    ];
+    for (final entity in entities) {
       final expiry = entity.problem == null && entity.providerErrorStatus == 200 &&
           entity.entityStatusCode == 200 && entity.matches.length == 1
         ? nativeMetadataExpiryMicroseconds(
@@ -1354,7 +1400,7 @@ class NativeDesktopRuntime implements SpotifyAppRuntime {
         _trackDescriptions.remove(_trackDescriptions.keys.first);
       }
     }
-    return {for (final entity in batch.entities) entity.uri: entity};
+    return {for (final entity in entities) entity.uri: entity};
   }
 
   Future<SpotifyEntityMetadata> _lookupNativeTrack(String uri, {CancellationToken? cancellationToken}) async =>
@@ -1465,7 +1511,7 @@ class NativeDesktopRuntime implements SpotifyAppRuntime {
         target == '${nativeRootlistPath(username!)}/changes' ||
         RegExp(r'^/playplay/v1/key/[0-9a-f]{40}$').hasMatch(target)) ||
         request.method == 'PUT' && target == '/connect-state/v1/devices/$deviceId' ||
-        request.method == 'GET' && (RegExp(r'^/playlist/v2/playlist/[0-9A-Za-z]{22}$').hasMatch(target) ||
+        request.method == 'GET' && (RegExp(r'^/playlist/v2/(?:playlist|show)/[0-9A-Za-z]{22}$').hasMatch(target) ||
           target == nativeRecentContextsTarget ||
           target == '/image-resolve/v1/resolve/map' ||
           RegExp(r'^/playlist/v2/list/popular-release-segments-main-roles/artist_[0-9A-Za-z]{22}$').hasMatch(target) ||
@@ -1523,7 +1569,8 @@ class NativeDesktopRuntime implements SpotifyAppRuntime {
     final epoch = _epoch;
     final client = NativePlaylistReadClient(baseUrl: _nativeServerOrigin(),
       policy: NativePlaylistReadPolicy(caller: caller,
-        prioritized: true, acceptListItems: true, dsaMode: false,
+        // The captured show-page list read (SHOW_COSMOS_SHOW_REQUEST) is not prioritized.
+        prioritized: caller != PlaylistSyncCaller.SHOW_COSMOS_SHOW_REQUEST, acceptListItems: true, dsaMode: false,
         listPlayerEnabled: true, applyAutoLens: true),
       headers: NativePlaylistRequestHeaders(locale: context.selectedLocale,
         timeZone: readMacOSIanaTimeZone(), userAgent: _nativeApplicationHeaders['User-Agent']!),
@@ -1866,6 +1913,10 @@ class NativeDesktopRuntime implements SpotifyAppRuntime {
     final timing = <String, Object?>{'next': prefetch};
     _kickApRecovery();
     if (!ready) throw StateError('Sign in to listen to Spotify');
+    if (uri.startsWith('spotify:episode:')) {
+      return _resolveEpisodePlayback(uri, playbackId, prefetch: prefetch, timing: timing,
+        stopwatch: stopwatch, token: token);
+    }
     final relink = await _trackRelinker().resolve(uri, cancellationToken: token);
     token.throwIfCancelled();
     timing['track_info_ms'] = stopwatch.elapsedMilliseconds;
@@ -1917,6 +1968,75 @@ class NativeDesktopRuntime implements SpotifyAppRuntime {
     }
   }
 
+  /// Episodes, including video podcasts delivered to this Free session as
+  /// audio, use the actual EpisodeV4 file list and the unchanged music source.
+  /// The original issued no AUDIO_FILES query and no video manifest request for
+  /// the captured video episode; its PlayPlay upload matched the music body.
+  Future<PreparedAudioFile> _resolveEpisodePlayback(String uri, List<int> playbackId,
+      {required bool prefetch, required Map<String, Object?> timing, required Stopwatch stopwatch,
+      required CancellationToken token}) async {
+    final entity = (await _fetchNativeTrackDescriptions([uri], cancellationToken: token)).single;
+    token.throwIfCancelled();
+    timing['track_info_ms'] = stopwatch.elapsedMilliseconds;
+    final episode = entity.episode;
+    if (entity.problem != null || episode == null ||
+        entity.providerErrorStatus != 200 || entity.entityStatusCode != 200) {
+      throw const PlaybackEngineException('track_unavailable', 'Spotify did not make this episode available.');
+    }
+    final show = episode.show;
+    final covers = episode.coverImage.image.isNotEmpty ? episode.coverImage.image : show.coverImage.image;
+    final images = <EntityJson>[for (final image in covers)
+      if (image.fileId.length == 20) {
+        'url': nativeImageUrlForId(image.fileId, template: _imageUrlTemplate),
+        if (image.hasWidth()) 'width': image.width,
+        if (image.hasHeight()) 'height': image.height,
+      }];
+    // Player models project an episode's show from album_uri/album_title.
+    final display = <String, Object?>{...?_trackMetadata[uri], 'title': episode.name,
+      if (show.name.isNotEmpty) 'album': show.name,
+      if (show.gid.length == 16) 'album_uri': nativeSpotifyEntityUri('show', show.gid),
+      if (episode.hasDuration()) 'duration_ms': episode.duration,
+      if (_largestImage(images) case final String image) 'image_url': image};
+    _trackMetadata[uri] = display;
+    _rememberArtwork(uri, images);
+    final ap = _ap!, policy = _apPolicy!;
+    final config = NativeCoreBitrateConfiguration();
+    final quality = NativeAudioQualityPolicy(preferences: preferences, productState: ap.productState)
+      .resolve(backend: config.backendSettings(ap.productState), isMetered: false, useNetworkSelection: false);
+    final progressive = Platform.isMacOS && FfmpegStreamingDecoder.available;
+    final cacheKey = jsonEncode([uri, latin1.decode(policy.countryCode),
+      ap.productState['catalogue'], ap.productState['explicit-content'],
+      entity.matches.single.entity.header.etag,
+      quality.setting, quality.secondarySetting, quality.nativeClassLimit,
+      if (progressive) 'pcm48-stream-v1']);
+    final cache = _preparedAudio ??= PreparedAudioCache();
+    final hits = cache.hits;
+    try {
+      final file = await cache.obtain(cacheKey,
+        (cancellation) => _resolveFreshPlayback(uri, playbackId, prefetch: prefetch,
+          cancellation: cancellation, ownerUri: uri, timing: timing, progressive: progressive,
+          episode: episode),
+        requestClass: prefetch ? 'prefetch' : 'foreground', cancellationToken: token);
+      timing['cached_pcm'] = cache.hits > hits;
+      timing['result'] = 'ready';
+      return file;
+    } catch (_) { timing['result'] = 'failed'; rethrow; }
+    finally {
+      timing['total_ms'] = stopwatch.elapsedMilliseconds;
+      _sourceStartupTimings.add(Map.unmodifiable(timing));
+      if (_sourceStartupTimings.length > 24) _sourceStartupTimings.removeAt(0);
+    }
+  }
+
+  static String? _largestImage(List<EntityJson> images) {
+    String? url; var area = -1;
+    for (final image in images) {
+      final size = ((image['width'] as int?) ?? 0) * ((image['height'] as int?) ?? 0);
+      if (image['url'] case final String value when size > area) { url = value; area = size; }
+    }
+    return url;
+  }
+
   bool _sourceCancelled(int epoch, String uri, bool prefetch) {
     if (_closed || epoch != _epoch || !ready) return true;
     final engine = _engine;
@@ -1935,19 +2055,19 @@ class NativeDesktopRuntime implements SpotifyAppRuntime {
 
   Future<PreparedAudioFile> _resolveFreshPlayback(String uri, List<int> playbackId,
       {required bool prefetch, required String ownerUri, required Map<String, Object?> timing,
-      required CancellationToken cancellation, bool progressive = false}) async {
+      required CancellationToken cancellation, bool progressive = false, Episode? episode}) async {
     cancellation.throwIfCancelled();
     final owner = _streamingCache;
     if (owner == null) {
       return _prepareFreshPlayback(uri, playbackId, prefetch: prefetch,
-        ownerUri: ownerUri, timing: timing, cancellation: cancellation, progressive: progressive);
+        ownerUri: ownerUri, timing: timing, cancellation: cancellation, progressive: progressive, episode: episode);
     }
     retainStreamingCacheDirectory(owner);
     PreparedAudioFile? source;
     var transferred = false;
     try {
       final file = source = await _prepareFreshPlayback(uri, playbackId, prefetch: prefetch,
-        ownerUri: ownerUri, timing: timing, cancellation: cancellation, progressive: progressive);
+        ownerUri: ownerUri, timing: timing, cancellation: cancellation, progressive: progressive, episode: episode);
       final lease = PreparedAudioFile(path: file.path, metadata: file.metadata,
         encoding: file.encoding, progress: file.progress, release: () async {
           try { await file.close(); }
@@ -1967,10 +2087,10 @@ class NativeDesktopRuntime implements SpotifyAppRuntime {
 
   Future<PreparedAudioFile> _prepareFreshPlayback(String uri, List<int> playbackId,
       {required bool prefetch, required String ownerUri, required Map<String, Object?> timing,
-      required CancellationToken cancellation, bool progressive = false}) async {
+      required CancellationToken cancellation, bool progressive = false, Episode? episode}) async {
     final phase = Stopwatch()..start();
     if (!ready) throw StateError('Sign in to listen to Spotify');
-    nativeSpotifyTrackGid(uri);
+    if (episode == null) nativeSpotifyTrackGid(uri);
     final epoch = _epoch;
     final token = _sessionToken.merge(cancellation);
     if (_sourceCancelled(epoch, ownerUri, prefetch)) cancellation.cancel(const NativePlayPlayLicenseCancelled());
@@ -2034,65 +2154,80 @@ class NativeDesktopRuntime implements SpotifyAppRuntime {
       // Exact original single-source cache-miss plan. Both trait prewarming and
       // BYOM use their independently recovered false config fallbacks. This
       // music source has no video-association capability (raw owner flag52).
-      final country = latin1.decode(policy.countryCode), catalogue = ap.productState['catalogue'] ?? '';
-      final metadataCacheKey = jsonEncode([uri, country, catalogue]);
-      final cachedFiles = _audioFilesCache.remove(metadataCacheKey);
-      final NativeAudioFilesMetadata files;
-      int? receivedAtUs;
-      if (cachedFiles != null && _now() <= cachedFiles.expiresAtUs) {
-        files = cachedFiles.files;
-        _audioFilesCache[metadataCacheKey] = cachedFiles;
-        timing['cached_audio_info'] = true;
+      final List<NativeAudioFileCandidate> eligible;
+      final Uint8List audioIdentity;
+      String? audioIdHex;
+      if (episode != null) {
+        // EpisodeV4 already admitted by the player loader owns the file list
+        // and the16-byte identity; see NativeEpisodeMetadataPlan.
+        if (episode.gid.length != 16) throw const FormatException('Spotify episode identity must have16 bytes');
+        audioIdentity = Uint8List.fromList(episode.gid).asUnmodifiableView();
+        eligible = nativeEpisodeAudioCandidates(episode);
+        timing['audio_info'] = 'episode_v4';
       } else {
-        final plan = NativeAudioFilesRequestPlan.forReadyTrackCacheMiss(uri: uri,
-          country: country, catalogue: catalogue,
-          nativeOwnerFlag51: false, nativeOwnerFlag52: false, nativeOwnerFlag53: false);
-        final metadataRequests = SpotifyRequests(baseUrl: origin,
-          inheritedHeaders: _nativeApplicationHeaders, defaults: _defaults);
-        final response = await http.Response.fromStream(await send(plan.envelope(metadataRequests)));
-        receivedAtUs = _now();
+        final country = latin1.decode(policy.countryCode), catalogue = ap.productState['catalogue'] ?? '';
+        final metadataCacheKey = jsonEncode([uri, country, catalogue]);
+        final cachedFiles = _audioFilesCache.remove(metadataCacheKey);
+        final NativeAudioFilesMetadata files;
+        int? receivedAtUs;
+        if (cachedFiles != null && _now() <= cachedFiles.expiresAtUs) {
+          files = cachedFiles.files;
+          _audioFilesCache[metadataCacheKey] = cachedFiles;
+          timing['cached_audio_info'] = true;
+        } else {
+          final plan = NativeAudioFilesRequestPlan.forReadyTrackCacheMiss(uri: uri,
+            country: country, catalogue: catalogue,
+            nativeOwnerFlag51: false, nativeOwnerFlag52: false, nativeOwnerFlag53: false);
+          final metadataRequests = SpotifyRequests(baseUrl: origin,
+            inheritedHeaders: _nativeApplicationHeaders, defaults: _defaults);
+          final response = await http.Response.fromStream(await send(plan.envelope(metadataRequests)));
+          receivedAtUs = _now();
+          checkOwner();
+          if (response.statusCode != 200) throw SpotifyMediaHttpException(response.statusCode);
+          files = NativeAudioFilesMetadata.fromResponse(uri,
+            metadata.BatchedExtensionResponse.fromBuffer(response.bodyBytes));
+          timing['cached_audio_info'] = false;
+        }
+        timing['audio_info_ms'] = phase.elapsedMilliseconds;
         checkOwner();
-        if (response.statusCode != 200) throw SpotifyMediaHttpException(response.statusCode);
-        files = NativeAudioFilesMetadata.fromResponse(uri,
-          metadata.BatchedExtensionResponse.fromBuffer(response.bodyBytes));
-        timing['cached_audio_info'] = false;
-      }
-      timing['audio_info_ms'] = phase.elapsedMilliseconds;
-      checkOwner();
-      _audioMetadata = files;
-      // Original normal-source projection100845e34/100845ee4 consumes the
-      // successfully decoded kind5 payload; provider_error_status is a raw
-      // status value, not an independently established zero-success enum.
-      if (files.problem != null) {
-        throw StateError('Spotify did not supply this track (${files.problem!.name})');
-      }
-      if (files.providerErrorStatus != 200 || files.entityStatusCode != 200) {
-        throw StateError('Spotify did not make this track available');
-      }
-      final payload = files.payload!;
-      // Native streaming-source identity virtual+0x28 (10129a720) returns
-      // this exact16-byte audio_id through101d0715c. Shared audio may have an
-      // identity different from the URI; no synthetic GID/remap is generated.
-      final audioIdentity = files.audioIdentity;
-      if (receivedAtUs != null) {
-        final match = files.matches.single;
-        // Original10060caa0: nonzero entity TTL overrides provider TTL;
-        // expiry truncates to whole seconds. Positive server lifetimes only,
-        // capped at the original90-day bound. We never extend a TTL using
-        // the native owner's separately configured minimum.
-        final expiry = nativeMetadataExpiryMicroseconds(
-          providerTtlSeconds: match.provider.header.cacheTtlInSeconds.toInt(),
-          entityTtlSeconds: match.entity.header.cacheTtlInSeconds.toInt(), nowMicroseconds: receivedAtUs);
-        if (expiry != null) {
-          _audioFilesCache[metadataCacheKey] = (files: files, expiresAtUs: expiry);
-          if (_audioFilesCache.length > 128) _audioFilesCache.remove(_audioFilesCache.keys.first);
+        _audioMetadata = files;
+        // Original normal-source projection100845e34/100845ee4 consumes the
+        // successfully decoded kind5 payload; provider_error_status is a raw
+        // status value, not an independently established zero-success enum.
+        if (files.problem != null) {
+          throw StateError('Spotify did not supply this track (${files.problem!.name})');
+        }
+        if (files.providerErrorStatus != 200 || files.entityStatusCode != 200) {
+          throw StateError('Spotify did not make this track available');
+        }
+        final payload = files.payload!;
+        // Native streaming-source identity virtual+0x28 (10129a720) returns
+        // this exact16-byte audio_id through101d0715c. Shared audio may have an
+        // identity different from the URI; no synthetic GID/remap is generated.
+        audioIdentity = files.audioIdentity;
+        if (receivedAtUs != null) {
+          final match = files.matches.single;
+          // Original10060caa0: nonzero entity TTL overrides provider TTL;
+          // expiry truncates to whole seconds. Positive server lifetimes only,
+          // capped at the original90-day bound. We never extend a TTL using
+          // the native owner's separately configured minimum.
+          final expiry = nativeMetadataExpiryMicroseconds(
+            providerTtlSeconds: match.provider.header.cacheTtlInSeconds.toInt(),
+            entityTtlSeconds: match.entity.header.cacheTtlInSeconds.toInt(), nowMicroseconds: receivedAtUs);
+          if (expiry != null) {
+            _audioFilesCache[metadataCacheKey] = (files: files, expiresAtUs: expiry);
+            if (_audioFilesCache.length > 128) _audioFilesCache.remove(_audioFilesCache.keys.first);
+          }
+        }
+        eligible = <NativeAudioFileCandidate>[
+          for (final entry in payload.files)
+            if (entry.hasFile() && entry.file.hasFormat() && entry.file.fileId.length == 20)
+              NativeAudioFileCandidate(fileId: entry.file.fileId, format: entry.file.format.value),
+        ];
+        if (payload.audioId.length == 16) {
+          audioIdHex = payload.audioId.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
         }
       }
-      final eligible = <NativeAudioFileCandidate>[
-        for (final entry in payload.files)
-          if (entry.hasFile() && entry.file.hasFormat() && entry.file.fileId.length == 20)
-            NativeAudioFileCandidate(fileId: entry.file.fileId, format: entry.file.format.value),
-      ];
       final config = NativeCoreBitrateConfiguration();
       final quality = NativeAudioQualityPolicy(preferences: preferences, productState: ap.productState)
         .resolve(backend: config.backendSettings(ap.productState), isMetered: false, useNetworkSelection: false);
@@ -2105,9 +2240,7 @@ class NativeDesktopRuntime implements SpotifyAppRuntime {
           8 || 9 => SpotifyAudioContainer.mp4,
           16 || 22 => SpotifyAudioContainer.flac,
           _ => throw const FormatException('Unsupported audio container'),
-        }, metadata: {...?_trackMetadata[uri],
-          if (payload.audioId.length == 16)
-            'audio_id': payload.audioId.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join()});
+        }, metadata: {...?_trackMetadata[uri], 'audio_id': ?audioIdHex});
       final client = SpotifyMediaClient(requests: requests, send: send, playbackId16: playbackId);
       final cache = await (_mediaCache ??= _openMediaCache());
       checkOwner();
@@ -2365,7 +2498,7 @@ class NativeDesktopRuntime implements SpotifyAppRuntime {
 
 class _AuthenticatedEntityRepository implements EntityRepository, SavedPlaylistsRepository, UpdatingEntityRepository, SongPageRepository {
   const _AuthenticatedEntityRepository(this.repository, this.prepare, this.observe,
-    {this.playlistRepository, this.trackRepository, this.artistRepository, this.likedSongsRepository,
+    {this.playlistRepository, this.trackRepository, this.artistRepository, this.likedSongsRepository, this.showRepository,
       required this.playlistLibrary});
   @override Listenable? changesFor(String uri) => uri == likedSongsUri && likedSongsRepository is UpdatingEntityRepository
     ? (likedSongsRepository as UpdatingEntityRepository).changesFor(uri) : null;
@@ -2375,7 +2508,7 @@ class _AuthenticatedEntityRepository implements EntityRepository, SavedPlaylists
   @override Future<void> setPlaylistSaved(String uri, bool saved, {CancellationToken? cancellationToken}) =>
     playlistLibrary.setPlaylistSaved(uri, saved, cancellationToken: cancellationToken);
   final EntityRepository repository;
-  final EntityRepository? playlistRepository, trackRepository, artistRepository, likedSongsRepository;
+  final EntityRepository? playlistRepository, trackRepository, artistRepository, likedSongsRepository, showRepository;
   final Future<void> Function({CancellationToken? cancellationToken}) prepare;
   final void Function(List<EntityRow>) observe;
   @override Future<EntityPage> open(String uri, {CancellationToken? cancellationToken}) async {
@@ -2383,7 +2516,8 @@ class _AuthenticatedEntityRepository implements EntityRepository, SavedPlaylists
     final artist = uri.startsWith('spotify:artist:') || uri.startsWith('spotify:app:artist:');
     final track = uri.startsWith('spotify:track:') || uri.startsWith('spotify:app:track:');
     final selected = uri == likedSongsUri ? likedSongsRepository : album ? repository : track ? trackRepository :
-      artist ? artistRepository : playlistRepository;
+      artist ? artistRepository : uri.startsWith('spotify:show:') || uri.startsWith('spotify:episode:')
+        ? showRepository : playlistRepository;
     if (selected == null) {
       throw const EntityQueryError({'message': 'This collection is not available yet.'});
     }
@@ -2398,7 +2532,7 @@ class _AuthenticatedEntityRepository implements EntityRepository, SavedPlaylists
     final artist = details.type == 'artist' || details.type == 'artist-section';
     final track = details.type == 'track' || details.uri.startsWith('spotify:app:track:');
     final selected = details.uri == likedSongsUri ? likedSongsRepository : album ? repository : track ? trackRepository :
-      artist ? artistRepository : playlistRepository;
+      artist ? artistRepository : details.type == 'show' || details.type == 'episode' ? showRepository : playlistRepository;
     if (selected == null) throw const EntityQueryError({'message': 'This collection is not available yet.'});
     if (album || artist || track) await prepare(cancellationToken: cancellationToken);
     final page = await selected.tracks(details, offset: offset, limit: limit, cancellationToken: cancellationToken);
@@ -2491,3 +2625,5 @@ class _AuthenticatedSearchRepository implements SearchRepository, SearchModalRep
     await (repository as FullSearchRepository).saveRecent(uris, cancellationToken: cancellationToken);
   }
 }
+
+const _buildMode = kReleaseMode ? 'release' : kProfileMode ? 'profile' : 'debug';

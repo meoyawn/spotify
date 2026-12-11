@@ -25,7 +25,7 @@ String nativeSpotifyTrackUri(List<int> gid) => nativeSpotifyEntityUri('track', g
 /// Artist and album identities in metadata use the same public128-bit/base62
 /// primitive. The type belongs to the metadata field, never to a name lookup.
 String nativeSpotifyEntityUri(String type, List<int> gid) {
-  if (!const {'track', 'artist', 'album'}.contains(type)) {
+  if (!const {'track', 'artist', 'album', 'show', 'episode'}.contains(type)) {
     throw ArgumentError.value(type, 'type', 'Unsupported metadata entity type');
   }
   if (gid.length != 16 || gid.any((byte) => byte < 0 || byte > 255)) {

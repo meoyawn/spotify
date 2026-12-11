@@ -11,7 +11,7 @@ class EntityLink {
   static EntityLink? fromJson(EntityJson data, {required String type}) {
     final uri = data['uri'], name = data['name'];
     if (uri is! String || name is! String || name.isEmpty ||
-        !const {'track', 'artist', 'album', 'playlist'}.contains(type) ||
+        !const {'track', 'artist', 'album', 'playlist', 'show', 'episode'}.contains(type) ||
         !RegExp('^spotify:$type:[0-9A-Za-z]{22}\$').hasMatch(uri)) { return null; }
     return EntityLink(uri: uri, name: name, type: type, data: data);
   }
